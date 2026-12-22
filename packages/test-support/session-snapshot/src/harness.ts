@@ -1,18 +1,7 @@
 /**
- * Shared subprocess harness for ACP snapshot suites. A library module driven by
- * the suite factory in ./suite.ts (and directly by harness-level specs); each
- * profile adapter names its own agent-under-test paths.
- *
- * It boots the REAL agent bin subprocess via the cordis Loader (so the
- * export-shape bug class stays guarded — see docs/postmortem/0001), drives it
- * over real ACP JSON-RPC stdio with a deterministic input script, tees raw
- * stdout (for the expected-output and purity checks) into an SDK client app,
- * and — in record mode — harvests the persisted session JSONL after a graceful
- * shutdown flush. The pure normalizers in ./normalize.ts turn the captured
- * stdout frames and the session-log events into stable, snapshot-able text.
- *
- * See packages/test-support/session-snapshot/README.md.
- *
+ * Drives the profile's agent over ACP stdio, capturing raw stdout alongside the SDK client. Recording
+ * reads the persisted log only after graceful shutdown flushes it.
+ * @see [Record, replay, and refresh](../README.md#record-replay-and-refresh)
  * @module @deepseek-ai/dsh-session-snapshot/harness
  */
 
@@ -46,6 +35,13 @@ export type { AgentUnderTest } from './launcher.ts'
 
 const DEFAULT_WAIT_TIMEOUT_MS = 10_000
 const WAIT_POLL_INTERVAL_MS = 10
+
+/**
+ * Credential environment every keyless replay layers under its scenario environment. Shipped
+ * profiles offer `web_search` only while a DeepSeek search key is configured and recordings ran
+ * with a real key, so a replay supplies a placeholder instead of whatever the runner exports.
+ */
+export const REPLAY_CREDENTIAL_ENV: Readonly<Record<string, string>> = { DEEPSEEK_API_KEY: 'snapshot-replay-key' }
 
 /**
  * One step of a scenario's deterministic input script (`input.json`). The
@@ -131,7 +127,7 @@ export interface HarvestedLog {
   id: string
   /** Session creation time (header `createdAt`) — the child-ordering key. */
   createdAt: number
-  /** The parent session id, if this log is a subagent child (header `parentSession`). */
+  /** The creating session id, if this log is a subagent child or side conversation (header `parentSession`). */
   parentSession?: string
   /** The full `.jsonl` file content. */
   content: string
@@ -156,7 +152,7 @@ export interface RunResult {
   /**
    * Every persisted session log harvested after the run, ordered primary-first:
    * the top-level (parent) session — the one with no `parentSession` — then each
-   * subagent child by ascending `createdAt`. A single-session scenario harvests
+   * subagent child or side conversation by ascending `createdAt`. A single-session scenario harvests
    * exactly one; a nested-agent scenario harvests the parent plus one per child.
    */
   sessionLogs: HarvestedLog[]
@@ -261,6 +257,7 @@ export async function runScenario(input: InputScript, opts: RunOptions): Promise
       ignoredRootEntries: ['.agents', '.dsh', '.dsh-profile-patches', '.dsh-snapshot-stream-ready'],
     })
     const env: NodeJS.ProcessEnv = {
+      ...opts.mode === 'replay' ? REPLAY_CREDENTIAL_ENV : {},
       ...opts.env,
       // A replay must not depend on the machine's network policy, the same reason it pins its home
       // and sessions root. The harness honors the proxy environment, so a runner that exports one
